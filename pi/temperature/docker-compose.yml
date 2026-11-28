@@ -115,6 +115,15 @@ services:
     #       memory: 64m
     #       cpus: "0.1"
 
+  tempest-scrape:
+    env_file:
+      - ./tempest/.env            # TEMPEST_TOKEN, WORKER_URL, API_KEY — gitignored
+    build:
+      context: ./tempest
+    image: tempest-scraper:latest
+    container_name: tempest-scraper
+    restart: unless-stopped
+
 
 volumes:
   zwave-config:
