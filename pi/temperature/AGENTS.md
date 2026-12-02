@@ -157,6 +157,47 @@ the config loader. Like every other command against this sleeping node, it won't
 until the next real Wake Up handshake. After it completes, re-check Group 6's
 membership and confirm `Interview` status cycles through and returns to `Complete`.
 
+**UPDATE 2026-11-30 — confirmed working, with one side effect to know about:**
+
+The re-interview ran overnight on 2026-11-29 (~17:39-17:43 MST). Confirmed directly
+in the log — `node.async_refresh_info()` triggers a **full** re-interview from
+scratch (`"last completed stage: None"`, `"new node, doing a full interview..."`),
+not a lightweight refresh. Good news: the Association CC phase explicitly logged
+`Checking/assigning lifeline groups: 1, 6` and `Lifeline group #6 is already assigned
+with a node association` / `hasLifeline: true` — **the Group 6 fix is confirmed
+working through zwave-js's own official mechanism**, not just the earlier manual
+association call.
+
+**Side effect:** the Configuration CC step of that same interview failed —
+`finding first configuration parameter...` → `Finding first configuration parameter
+timed out, skipping interview`. zwave-js clears a CC's cached values at the start of
+its interview step, so this left every Config CC param (1-16, 64, 92, 255) showing
+`None`/unknown in zwave-js's cache. This is **not** evidence the device itself lost
+its settings — it's a zwave-js-side read failure, most likely because the node went
+back to sleep or was otherwise unreachable for that one probe within the interview's
+retry window. The overall interview still reports `Complete` since zwave-js doesn't
+fail the whole interview over one skipped sub-step.
+
+Re-queued Params 1/2/3/4/16 (`--set 1=1 --set 2=1 --set 3=1 --set 4=30 --set 16=5`) on
+2026-11-30 to repopulate the cache on the next real wake — this also serves as a
+correctness check: if the device already holds these values, the write is a no-op;
+if it reverted, this restores them.
+
+**Lesson for future re-interview triggers:** `async_refresh_info()` is not a safe
+"just re-check associations" operation — it resets *everything*, including Config CC
+values, and any individual CC's interview sub-step can fail/skip silently on a
+sleeping node without failing the overall interview. Prefer the targeted manual fix
+(direct `async_add_associations` call on the specific group) over a full re-interview
+unless you specifically need zwave-js's own interview-time logic to run — and if you
+do, expect to need to re-populate Config CC values afterward.
+
+**UPDATE 2026-12-02 — confirmed stable and healthy.** Params 1/2/3/4/16 confirmed
+holding at 1/1/1/30/5 (re-queued values landed on a real wake). Air temperature
+reporting fresh values normally. Params 5-15/64/92/255 still show `None` in
+zwave-js's cache (the benign Config CC interview gap from 11-30) — cosmetic only,
+left as-is. See `NODE11_NOTES.md`'s "RECOVERY RUNBOOK" section for the condensed
+checklist to use if a future power cycle causes problems again.
+
 **If the `zwave-js-ui` image is ever upgraded or the volume is recreated:** this
 override lives in the `zwave-config` Docker volume (`store/config/0x0371/zwa039.json`
 inside it), not in `node_modules`, so it survives image updates. If the volume itself

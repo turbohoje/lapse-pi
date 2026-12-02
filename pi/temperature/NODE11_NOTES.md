@@ -1,6 +1,77 @@
 # Node 11 (aërQ temp/humidity sensor) — ongoing connectivity debug notes
 
-Last updated: 2026-11-20
+Last updated: 2026-12-02 — sensor confirmed healthy and reporting normally as of this date.
+
+## RECOVERY RUNBOOK — read this first if a power cycle causes this again
+
+Everything below this section is historical investigation. This section is the
+condensed checklist for "the temp sensor stopped working again after a power
+cycle" — what's already permanently fixed vs. what you may need to re-apply.
+
+**1. Confirm what's actually wrong first** — don't assume, check:
+```bash
+cd /home/turbohoje/lapse-pi/pi/temperature
+docker compose run --no-deps --rm zwave-exporter python node_check.py --node 11 --url ws://zwave-js-ui:3000
+```
+Look at: is `Air temperature` fresh/updating, are Config CC Params 1/2/3/4/16
+at the target values below, is `zwave-js-ui` itself healthy (`docker compose ps`).
+
+**2. Permanently fixed already — should survive any power cycle, no action needed:**
+- **Group 6 (Air Temperature) is now a Lifeline association group** at the
+  zwave-js level (device config override, not a device-side setting — lives in
+  the `zwave-config` Docker volume, survives power cycles and image upgrades).
+  This was the actual root cause of temperature-specifically-going-silent while
+  humidity kept working: Group 6 previously had no automatic protection the way
+  the mandatory Lifeline (Group 1) does. Confirmed working via a real
+  zwave-js-triggered interview on 2026-11-29 (`hasLifeline: true` logged).
+  **If this protection is ever found to have regressed** (check via the
+  association-dump snippet further below), see "FIXED at the zwave-js level"
+  section further down for how to reapply the override — but this should not
+  need to be redone; it's not device state, so power-cycling the sensor itself
+  can't undo it.
+
+**3. Device-side config that CAN drift after a power cycle / needs re-applying:**
+A power cycle doesn't reset the device's Config CC parameters by itself (they're
+stored in the device's own non-volatile memory), but if the device ever factory
+resets, gets re-paired, or a stale write silently failed, re-apply the known-good
+values in one shot:
+```bash
+docker compose run --no-deps --rm zwave-exporter python node_check.py --node 11 \
+  --url ws://zwave-js-ui:3000 \
+  --set 1=1 --set 2=1 --set 3=1 --set 4=30 --set 16=5
+```
+Target values: Param1=1 (0.1°C threshold), Param2=1 (1% threshold), Param3=1 min
+(check interval), Param4=30s (fastest reporting interval, true spec floor),
+Param16=5 min (inert — only affects empty alarm groups 2-5, set per user
+preference, not functionally important).
+
+This command is **safe to run speculatively any time** — it's a no-op if the
+device already holds these values, and queues harmlessly if the device is asleep
+(applies on the next real Wake Up handshake, which can take up to ~1hr — see
+"Writes silently queue" mechanism below, this is normal, not a failure).
+
+**4. Known benign loose end (not worth fixing unless curious):** Params 5-15,
+64, 92, 255 currently show `None`/unknown in zwave-js's cache (as of
+2026-11-30, from an interrupted Configuration CC re-interview — see "UPDATE
+2026-11-30" below for why). These are all inert/write-only/calibration params
+that don't affect reporting behavior, so this is cosmetic. If you want to clean
+it up: do NOT use a full `refresh_info()` re-interview (see the lesson learned
+below about why that's risky) — instead use `--set` for each specific param you
+care about, which both confirms and documents the real value in one step.
+
+**5. If temperature specifically goes silent again while humidity keeps working:**
+This is the exact symptom Group 6's fix targets. Check group 6's live
+association (snippet in AGENTS.md "Fast-path check/fix") — if it's empty while
+Group 1 still has a member, that confirms this exact failure mode recurring
+despite the fix (meaning something undid the override, worth investigating
+rather than just re-adding the association band-aid again).
+
+**6. If it's full silence (no reports of any kind) for many hours:** this is
+most likely the still-unresolved cold-weather power brownout (see root cause
+theory below) or just an irregular real Wake Up Notification cycle (confirmed
+to genuinely vary from the nominal 3600s interval — don't assume something is
+broken just because it's been quiet for an hour or two; it's only worth
+investigating past ~2-3x the Wake Up Interval, i.e. several hours).
 
 ## RESOLVED mechanism (2026-11-19/20) — see AGENTS.md for the fast-path fix
 
